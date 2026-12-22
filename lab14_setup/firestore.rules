@@ -1,0 +1,173 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function verified() { return signedIn() && request.auth.token.email_verified == true; }
+    function admin() {
+      return verified() && exists(/databases/$(database)/documents/campusfind_admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/campusfind_admins/$(request.auth.uid)).data.active == true;
+    }
+    function validContact(c) {
+      return c == '' || c.matches('^03[0-9]{9}$') || c.matches('^[^ @]+@[^ @]+[.][^ @]+$');
+    }
+    function owner(uid) { return signedIn() && request.auth.uid == uid; }
+    function text(s, max) { return s is string && s.size() <= max; }
+    function requiredText(s, max) { return text(s, max) && s.size() > 0; }
+    function reportPath(reportId) {
+      return /databases/$(database)/documents/campusfind_reports/$(reportId);
+    }
+    function photoPath(reportId) {
+      return /databases/$(database)/documents/campusfind_report_photos/$(reportId);
+    }
+    function linkedPhoto(d) {
+      return d.keys().hasAny(['hasFullPhoto']) && d.hasFullPhoto == true;
+    }
+    function validPhoto(d) {
+      // Preserve bounded inline photos from the first free-photo patch.
+      return (!d.keys().hasAny(['hasFullPhoto','thumbnailBytes'])
+          && (!d.keys().hasAny(['photoBytes'])
+            || (d.photoBytes is bytes && d.photoBytes.size() > 0
+              && d.photoBytes.size() <= 163840
+              && d.photoUrl == '' && d.photoPath == '')))
+        || (linkedPhoto(d) && d.thumbnailBytes is bytes
+            && d.thumbnailBytes.size() > 0 && d.thumbnailBytes.size() <= 24576
+            && !d.keys().hasAny(['photoBytes'])
+            && d.photoUrl == '' && d.photoPath == '');
+    }
+    function validFullPhoto(d) {
+      return d.keys().hasAll(['ownerId','photoBytes'])
+        && d.keys().hasOnly(['ownerId','photoBytes'])
+        && requiredText(d.ownerId, 128)
+        && d.photoBytes is bytes && d.photoBytes.size() > 0
+        && d.photoBytes.size() <= 768000;
+    }
+    function validReport(d) {
+      return d.keys().hasAll(['title','description','type','category','location','date','contact',
+        'ownerId','postedBy','status','photoUrl','photoPath','createdAt','updatedAt'])
+        && d.keys().hasOnly(['title','description','type','category','location','date','contact',
+        'ownerId','postedBy','status','photoUrl','photoPath','photoBytes','hasFullPhoto','thumbnailBytes','createdAt','updatedAt'])
+        && validPhoto(d)
+        && requiredText(d.title, 100) && requiredText(d.description, 1500)
+        && requiredText(d.location, 150) && requiredText(d.date, 40)
+        && d.type in ['lost','found']
+        && d.category in ['Electronics','Books','Bags','Accessories','Other']
+        && d.status in ['Active','Recovered']
+        && text(d.contact, 150) && requiredText(d.postedBy, 100)
+        && requiredText(d.ownerId, 128) && text(d.photoUrl, 2048)
+        && text(d.photoPath, 500) && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+    match /campusfind_reports/{reportId} {
+      allow read: if signedIn();
+      allow create: if verified() && owner(request.resource.data.ownerId)
+        && validContact(request.resource.data.contact)
+        && request.resource.data.description.size() >= 10
+        && validReport(request.resource.data)
+        && request.resource.data.status == 'Active'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (!linkedPhoto(request.resource.data)
+          || (existsAfter(photoPath(reportId))
+            && validFullPhoto(getAfter(photoPath(reportId)).data)
+            && getAfter(photoPath(reportId)).data.ownerId == request.auth.uid))
+        && ((request.resource.data.photoUrl == '' && request.resource.data.photoPath == '')
+          || (request.resource.data.photoUrl.matches('https://firebasestorage[.]googleapis[.]com/.*')
+            && request.resource.data.photoPath == 'campusfind_photos/' + request.auth.uid + '/' + reportId));
+      allow update: if owner(resource.data.ownerId)
+        && validReport(request.resource.data)
+        && (request.resource.data.contact == resource.data.contact || validContact(request.resource.data.contact))
+        && (request.resource.data.description == resource.data.description || request.resource.data.description.size() >= 10)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title','description','type','category','location','date','contact','status','updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && (resource.data.status == 'Active' || request.resource.data.status == 'Recovered');
+      allow delete: if (owner(resource.data.ownerId) || admin())
+        && !existsAfter(photoPath(reportId));
+    }
+    match /campusfind_report_photos/{reportId} {
+      // Images are only accessible to signed-in users while their report exists.
+      allow get: if signedIn() && exists(reportPath(reportId));
+      allow list: if false;
+      allow create: if owner(request.resource.data.ownerId)
+        && validFullPhoto(request.resource.data)
+        && existsAfter(reportPath(reportId))
+        && owner(getAfter(reportPath(reportId)).data.ownerId)
+        && linkedPhoto(getAfter(reportPath(reportId)).data);
+      allow update: if false;
+      // The owner must remove the associated report in the same batch.
+      allow delete: if signedIn()
+        && exists(reportPath(reportId))
+        && (owner(get(reportPath(reportId)).data.ownerId) || admin())
+        && !existsAfter(reportPath(reportId));
+    }
+    match /campusfind_profiles/{uid} {
+      allow read: if owner(uid);
+      allow create, update: if owner(uid)
+        && request.resource.data.keys().hasAll(['name','studentId','email','updatedAt'])
+        && request.resource.data.keys().hasOnly(['name','studentId','email','updatedAt'])
+        && requiredText(request.resource.data.name, 100)
+        && requiredText(request.resource.data.studentId, 80)
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+    // Admin membership may be created or revoked only by trusted project owners
+    // through Firebase Console/Admin SDK, never by client code.
+    match /campusfind_admins/{uid} {
+      allow get: if owner(uid);
+      allow list, create, update, delete: if false;
+    }
+    match /campusfind_claims/{claimId} {
+      allow read: if signedIn() && (resource.data.claimantId == request.auth.uid
+        || resource.data.ownerId == request.auth.uid);
+      allow create: if verified()
+        && request.resource.data.keys().hasAll(['reportId','reportTitle','ownerId','claimantId','claimantName','proof','status','createdAt','updatedAt'])
+        && request.resource.data.keys().hasOnly(['reportId','reportTitle','ownerId','claimantId','claimantName','proof','status','createdAt','updatedAt'])
+        && requiredText(request.resource.data.reportId,128)
+        && request.resource.data.claimantId == request.auth.uid
+        && claimId == request.resource.data.reportId + '_' + request.auth.uid
+        && exists(reportPath(request.resource.data.reportId))
+        && get(reportPath(request.resource.data.reportId)).data.ownerId == request.resource.data.ownerId
+        && request.resource.data.ownerId != request.auth.uid
+        && get(reportPath(request.resource.data.reportId)).data.type == 'found'
+        && get(reportPath(request.resource.data.reportId)).data.status == 'Active'
+        && get(reportPath(request.resource.data.reportId)).data.title == request.resource.data.reportTitle
+        && requiredText(request.resource.data.claimantName,100)
+        && text(request.resource.data.proof,1000) && request.resource.data.proof.size() >= 10
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if verified() && owner(resource.data.ownerId)
+        && resource.data.status == 'Pending'
+        && request.resource.data.status in ['Accepted','Rejected']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.status == 'Rejected' ||
+          (exists(reportPath(resource.data.reportId))
+            && get(reportPath(resource.data.reportId)).data.ownerId == request.auth.uid
+            && get(reportPath(resource.data.reportId)).data.status == 'Active'));
+      allow delete: if false;
+    }
+    match /campusfind_flags/{flagId} {
+      allow read: if admin() || owner(resource.data.reporterId);
+      allow create: if verified()
+        && request.resource.data.keys().hasAll(['reportId','reportTitle','reporterId','reason','status','createdAt','updatedAt'])
+        && request.resource.data.keys().hasOnly(['reportId','reportTitle','reporterId','reason','status','createdAt','updatedAt'])
+        && requiredText(request.resource.data.reportId,128)
+        && request.resource.data.reporterId == request.auth.uid
+        && flagId == request.resource.data.reportId + '_' + request.auth.uid
+        && exists(reportPath(request.resource.data.reportId))
+        && get(reportPath(request.resource.data.reportId)).data.ownerId != request.auth.uid
+        && get(reportPath(request.resource.data.reportId)).data.title == request.resource.data.reportTitle
+        && text(request.resource.data.reason,1000) && request.resource.data.reason.size() >= 10
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if admin() && resource.data.status == 'Pending'
+        && request.resource.data.status in ['Removed','Dismissed']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.status == 'Dismissed' || !existsAfter(reportPath(resource.data.reportId)));
+      allow delete: if false;
+    }
+    // New collections are explicitly denied unless a more specific rule allows them.
+    match /{document=**} { allow read, write: if false; }
+  }
+}

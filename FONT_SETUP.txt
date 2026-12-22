@@ -1,0 +1,18 @@
+1. Extract this zip into D:\5th semmester\fluter\campusfind (replaces lib\theme\app_theme.dart, adds assets\fonts\).
+2. In terminal run:  flutter pub remove google_fonts
+3. Open pubspec.yaml and add this INSIDE the "flutter:" section (indent with 2 spaces, same level as "uses-material-design: true"):
+
+  fonts:
+    - family: Poppins
+      fonts:
+        - asset: assets/fonts/Poppins-Regular.ttf
+        - asset: assets/fonts/Poppins-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Poppins-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 700
+
+4. Run:  flutter clean
+         flutter pub get
+         flutter run -d chrome

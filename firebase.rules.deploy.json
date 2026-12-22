@@ -1,0 +1,1 @@
+{ "firestore": { "rules": "lab14_setup/firestore.rules" } }

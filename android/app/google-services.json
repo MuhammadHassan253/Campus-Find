@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "290819613118",
+    "project_id": "campus-find-ec66e",
+    "storage_bucket": "campus-find-ec66e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:290819613118:android:f9232f3f2fd70fc752d9ef",
+        "android_client_info": {
+          "package_name": "com.example.campusfind"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyApYOHLHLLwx5RX5cLbIw-DGKkSjYco87E"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:290819613118:android:3fd5ebfe2d090c4952d9ef",
+        "android_client_info": {
+          "package_name": "edu.uetpe.campus_find"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyApYOHLHLLwx5RX5cLbIw-DGKkSjYco87E"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
